@@ -185,6 +185,20 @@ AUTHELIA_ADMIN_GROUPS = _parse_authelia_groups(
     os.environ.get('AUTHELIA_ADMIN_GROUPS', 'admins')
 )
 
+
+def _parse_proxy_ips(value):
+    """Require exact upstream addresses, never an entire shared Docker network."""
+    return {str(ip_address(item.strip())) for item in value.split(',') if item.strip()}
+
+
+AUTHELIA_PROXY_IPS = _parse_proxy_ips(os.environ.get('AUTHELIA_PROXY_IPS', ''))
+TAILSCALE_PROXY_IPS = _parse_proxy_ips(os.environ.get('TAILSCALE_PROXY_IPS', ''))
+TAILSCALE_AUTH_HOST = os.environ.get('TAILSCALE_AUTH_HOST', '').strip().lower()
+TAILSCALE_USER_MAP = _parse_authelia_user_map(
+    os.environ.get('TAILSCALE_USER_MAP', os.environ.get('AUTHELIA_USER_MAP', ''))
+)
+PROXY_SESSION_VERSION = 2
+
 def _cleanup_device_codes():
     now = time.time()
     expired = [k for k, v in list(_device_codes.items()) if v['expires_at'] < now]
@@ -494,7 +508,8 @@ load_users()
 
 def is_authenticated():
     """Check if current session is authenticated"""
-    if _BEHIND_PROXY and AUTHELIA_URL and session.get('auth_provider') != 'authelia':
+    if (_BEHIND_PROXY and AUTHELIA_URL
+            and session.get('auth_provider') not in ('authelia', 'tailscale')):
         return False
     return session.get('authenticated', False)
 
@@ -532,7 +547,7 @@ def authelia_enabled():
 
 def authelia_identity():
     """Return the mapped local identity supplied by a trusted Authelia proxy."""
-    if not authelia_enabled():
+    if not authelia_enabled() or proxy_peer_ip() not in AUTHELIA_PROXY_IPS:
         return None
 
     external_username = request.headers.get('Remote-User', '').strip().lower()
@@ -559,13 +574,66 @@ def authelia_redirect_url(path='/upload'):
 
 @app.before_request
 def establish_authelia_session():
-    """Bridge a successful Authelia check into the app's signed session cookie."""
+    """Keep private network identity separate from public Authelia role claims."""
+    provider = session.get('auth_provider')
+    if (provider in ('authelia', 'tailscale')
+            and session.get('proxy_session_version') != PROXY_SESSION_VERSION):
+        # Previously issued cookies may contain an unverified admin role.
+        session.clear()
+
+    peer = proxy_peer_ip()
+    private_host = bool(TAILSCALE_AUTH_HOST) and request.host.lower() in (
+        TAILSCALE_AUTH_HOST, f'{TAILSCALE_AUTH_HOST}:443',
+    )
+    tailscale_user = request.headers.get('X-Tsdproxy-Username', '').strip().lower()
+    if private_host or peer in TAILSCALE_PROXY_IPS or tailscale_user:
+        if (not _BEHIND_PROXY or not private_host or peer not in TAILSCALE_PROXY_IPS
+                or (not tailscale_user and request.headers.get('Remote-User', '').strip())):
+            session.clear()
+            return jsonify({'error': 'Invalid private proxy identity'}), 403
+        if not tailscale_user:
+            # Independently authenticated display/CEC clients need no human
+            # identity. Their route decorators still enforce their credentials.
+            if session.get('auth_provider') in ('authelia', 'tailscale'):
+                session.clear()
+            return None
+        if request.headers.get('Remote-User', '').strip().lower() != tailscale_user:
+            session.clear()
+            return jsonify({'error': 'Invalid private proxy identity'}), 403
+        username = TAILSCALE_USER_MAP.get(tailscale_user, tailscale_user)
+        user = load_users().get(username)
+        if user is None or user.get('role') not in ('admin', 'user'):
+            session.clear()
+            return jsonify({'error': 'Private identity is not mapped to an application user'}), 403
+        if (session.get('auth_provider') != 'tailscale'
+                or session.get('username') != username):
+            session.clear()
+            session.permanent = True
+            session['authenticated'] = True
+            session['username'] = username
+            session['auth_provider'] = 'tailscale'
+            session['proxy_session_version'] = PROXY_SESSION_VERSION
+            log_security_event('tailscale_login', True, username=username)
+        # Roles are read from the current account by get_user_role, never headers
+        # or an old cookie. Drop legacy role fields even on an existing session.
+        session.pop('auth_role', None)
+        session.pop('authelia_groups', None)
+        return None
+
+    if session.get('auth_provider') == 'tailscale':
+        session.clear()
     if not authelia_enabled():
         return None
 
     external_identity = request.headers.get('Remote-User', '').strip().lower()
     if not external_identity:
+        if session.get('auth_provider') == 'authelia':
+            session.clear()
         return None
+
+    if peer not in AUTHELIA_PROXY_IPS:
+        session.clear()
+        return jsonify({'error': 'Invalid public proxy identity'}), 403
 
     identity = authelia_identity()
     if identity is None:
@@ -587,11 +655,21 @@ def establish_authelia_session():
     session['authenticated'] = True
     session['username'] = local_username
     session['auth_provider'] = 'authelia'
+    session['proxy_session_version'] = PROXY_SESSION_VERSION
     session['authelia_groups'] = sorted(groups)
     session['auth_role'] = auth_role
     log_security_event('authelia_login', True, username=local_username,
                        external_username=external_username)
     return None
+
+
+def proxy_peer_ip():
+    """Use the actual socket peer, before ProxyFix applies forwarded addresses."""
+    original = request.environ.get('werkzeug.proxy_fix.orig', {})
+    try:
+        return str(ip_address(original.get('REMOTE_ADDR', request.remote_addr)))
+    except (ValueError, TypeError):
+        return None
 
 
 def display_api_required(f):
@@ -638,7 +716,7 @@ def login_required(f):
     def decorated_function(*args, **kwargs):
         if not is_authenticated():
             return redirect(url_for('login', next=request.path))
-        if (not (authelia_enabled() and session.get('auth_provider') == 'authelia')
+        if (not (session.get('auth_provider') in ('authelia', 'tailscale'))
                 and has_default_password(session.get('username'))
                 and request.path != '/change-password'):
             return redirect(url_for('change_password', forced=1))

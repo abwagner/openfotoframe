@@ -129,6 +129,7 @@ class TestAutheliaSSO:
             'allison': 'allison',
         })
         monkeypatch.setattr(photo_app, 'AUTHELIA_ADMIN_GROUPS', {'admins'})
+        monkeypatch.setattr(photo_app, 'AUTHELIA_PROXY_IPS', {'127.0.0.1'})
 
     def test_login_redirects_to_authelia(self, client, monkeypatch):
         self._enable(monkeypatch)

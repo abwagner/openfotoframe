@@ -10,7 +10,7 @@ Photo management, appearance, generated art and TV controls. For installation, s
 | Upload | `/upload` | Upload photos, adjust settings |
 | Gallery | `/gallery` | Manage photos (show/hide/delete) |
 | Display | `/display` | Fullscreen slideshow for TV |
-| Backup | `/backup` | Dropbox backup management (admin only) |
+| Backup | `/backup` | Dropbox or OpenCloud backup management (admin only) |
 | Users | `/admin/users` | User management (admin only) |
 
 ## User Roles

@@ -1183,23 +1183,17 @@ def _files_changed_since(since_ts, *folders, exclude_names=None):
     return False
 
 
+def backup_provider():
+    """Return the active rclone remote, including existing Dropbox configs."""
+    try:
+        sections = RCLONE_CONFIG_FILE.read_text().splitlines()
+    except FileNotFoundError:
+        return None
+    return next((name for name in ('opencloud', 'dropbox') if f'[{name}]' in sections), None)
+
+
 def is_backup_configured():
-    """Check if rclone is configured for Dropbox"""
-    if not RCLONE_CONFIG_FILE.exists():
-        return False
-    content = RCLONE_CONFIG_FILE.read_text()
-    return '[dropbox]' in content
-
-
-def generate_rclone_config(token):
-    """Generate rclone.conf for Dropbox with the given token"""
-    RCLONE_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    config_content = f"""[dropbox]
-type = dropbox
-token = {token}
-"""
-    RCLONE_CONFIG_FILE.write_text(config_content)
-    os.chmod(RCLONE_CONFIG_FILE, 0o600)
+    return backup_provider() is not None
 
 
 def get_backup_settings():
@@ -1213,11 +1207,8 @@ def get_backup_settings():
 
 
 def run_backup():
-    """Run rclone backup to Dropbox"""
+    """Run rclone backup to the configured provider"""
     global backup_in_progress
-
-    if not is_backup_configured():
-        return {'success': False, 'error': 'Backup not configured'}
 
     # File-based lock to prevent concurrent runs across workers
     try:
@@ -1231,13 +1222,17 @@ def run_backup():
     log = load_backup_log()
 
     try:
+        provider = backup_provider()
+        if not provider:
+            return {'success': False, 'error': 'Backup not configured'}
         # Skip if nothing has changed since the last successful backup
         _data_excludes = {'.backup.lock', '.secret_key', '.display_token', 'users.json'}
         last_backup_str = log.get('last_backup')
         if log.get('last_result') == 'success' and last_backup_str:
             try:
                 last_ts = datetime.fromisoformat(last_backup_str).timestamp()
-                if not _files_changed_since(last_ts, UPLOAD_FOLDER) and \
+                if RCLONE_CONFIG_FILE.stat().st_mtime <= last_ts and \
+                   not _files_changed_since(last_ts, UPLOAD_FOLDER) and \
                    not _files_changed_since(last_ts, DATA_FOLDER, exclude_names=_data_excludes):
                     log['history'].append({
                         'timestamp': start_time.isoformat(),
@@ -1255,14 +1250,14 @@ def run_backup():
 
         # Sync uploads
         result1 = subprocess.run(
-            ['rclone', 'sync', str(UPLOAD_FOLDER), f'dropbox:{remote_path}/uploads',
+            ['rclone', 'sync', str(UPLOAD_FOLDER), f'{provider}:{remote_path}/uploads',
              '--config', config],
             capture_output=True, text=True, timeout=3600
         )
 
         # Sync data (excluding secrets, credentials, and lock files)
         result2 = subprocess.run(
-            ['rclone', 'sync', str(DATA_FOLDER), f'dropbox:{remote_path}/data',
+            ['rclone', 'sync', str(DATA_FOLDER), f'{provider}:{remote_path}/data',
              '--config', config,
              '--exclude', 'rclone/**',
              '--exclude', '.backup.lock',
@@ -1344,11 +1339,8 @@ restore_in_progress = False
 
 
 def run_restore():
-    """Restore photos and data from Dropbox backup"""
+    """Restore photos and data from the configured backup"""
     global restore_in_progress
-
-    if not is_backup_configured():
-        return {'success': False, 'error': 'Backup not configured'}
 
     # Reuse the same file lock to prevent backup and restore from running concurrently
     try:
@@ -1361,20 +1353,23 @@ def run_restore():
     start_time = datetime.now()
 
     try:
+        provider = backup_provider()
+        if not provider:
+            return {'success': False, 'error': 'Backup not configured'}
         backup_settings = get_backup_settings()
         remote_path = backup_settings['backup_path']
         config = str(RCLONE_CONFIG_FILE)
 
         # Restore uploads (use copy so we don't delete local files missing from remote)
         result1 = subprocess.run(
-            ['rclone', 'copy', f'dropbox:{remote_path}/uploads', str(UPLOAD_FOLDER),
+            ['rclone', 'copy', f'{provider}:{remote_path}/uploads', str(UPLOAD_FOLDER),
              '--config', config],
             capture_output=True, text=True, timeout=3600
         )
 
         # Restore data (excluding rclone config, lock file, secret key, and users)
         result2 = subprocess.run(
-            ['rclone', 'copy', f'dropbox:{remote_path}/data', str(DATA_FOLDER),
+            ['rclone', 'copy', f'{provider}:{remote_path}/data', str(DATA_FOLDER),
              '--config', config,
              '--exclude', 'rclone/**',
              '--exclude', '.backup.lock',
@@ -3033,7 +3028,7 @@ def backup_page():
 @api_admin_required
 def api_backup_status():
     """Get backup status"""
-    configured = is_backup_configured()
+    provider = backup_provider()
     log = load_backup_log()
     backup_settings = get_backup_settings()
 
@@ -3044,7 +3039,8 @@ def api_backup_status():
         next_run = job.next_run_time.isoformat()
 
     return jsonify({
-        'configured': configured,
+        'configured': provider is not None,
+        'provider': provider,
         'in_progress': backup_in_progress,
         'restore_in_progress': restore_in_progress,
         'last_backup': log.get('last_backup'),
@@ -3072,7 +3068,7 @@ def api_backup_run():
 @app.route('/api/backup/restore', methods=['POST'])
 @api_admin_required
 def api_backup_restore():
-    """Restore photos and data from Dropbox backup"""
+    """Restore photos and data from the configured backup"""
     if backup_in_progress or restore_in_progress:
         return jsonify({'error': 'A backup or restore is already in progress'}), 409
     if not is_backup_configured():
@@ -3084,49 +3080,91 @@ def api_backup_restore():
 @app.route('/api/backup/configure', methods=['POST'])
 @api_admin_required
 def api_backup_configure():
-    """Configure Dropbox backup with an rclone token"""
-    data = request.json
-    token = data.get('token', '').strip()
-
-    if not token:
+    """Validate a candidate remote before replacing the active configuration."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Expected backup connection details.'}), 400
+    provider = data.get('provider', 'dropbox')
+    token = data.get('token')
+    if not isinstance(token, str) or not token.strip():
         return jsonify({'error': 'No token provided'}), 400
+    token = token.strip()
 
-    # Validate that the token looks like JSON
+    candidate = None
     try:
-        json.loads(token)
-    except json.JSONDecodeError:
-        return jsonify({'error': 'Invalid token format. Must be a JSON string from rclone authorize.'}), 400
+        if provider == 'dropbox':
+            try:
+                token_data = json.loads(token)
+                if not isinstance(token_data, dict) or not token_data.get('access_token'):
+                    raise ValueError
+            except ValueError:
+                return jsonify({'error': 'Invalid token format. Paste the JSON from rclone authorize.'}), 400
+            config = f'[dropbox]\ntype = dropbox\ntoken = {json.dumps(token_data)}\n'
+        elif provider == 'opencloud':
+            url, user = data.get('url'), data.get('username')
+            if not all(isinstance(value, str) and value.strip() and value.isprintable()
+                       for value in (url, user, token)):
+                return jsonify({'error': 'Enter a WebDAV URL, username and app token.'}), 400
+            url, user = url.strip(), user.strip()
+            try:
+                endpoint = urlparse(url)
+                if (endpoint.scheme != 'https' or not endpoint.hostname or endpoint.username is not None
+                        or endpoint.password is not None or endpoint.query or endpoint.fragment
+                        or any(c.isspace() or c == chr(92) for c in url)
+                        or not re.match(r'^/(?:remote[.]php/)?dav/spaces/[^/]+(?:/|$)', endpoint.path)):
+                    raise ValueError
+                # Accessing port also validates a port supplied in the URL.
+                endpoint.port
+            except ValueError:
+                return jsonify({'error': 'Enter the HTTPS WebDAV URL copied from an OpenCloud Space.'}), 400
 
-    # Write rclone config
-    generate_rclone_config(token)
+            obscured = subprocess.run(['rclone', 'obscure', '-'], input=token + '\n',
+                                      capture_output=True, text=True, timeout=10)
+            password = obscured.stdout.strip()
+            if obscured.returncode or not re.fullmatch(r'[A-Za-z0-9_-]+', password):
+                return jsonify({'error': 'Could not prepare the OpenCloud app token.'}), 500
+            config = (f'[opencloud]\ntype = webdav\nvendor = infinitescale\n'
+                      f'url = {url}\nuser = {user}\npass = {password}\n')
+        else:
+            return jsonify({'error': 'Unsupported backup provider.'}), 400
 
-    # Test the connection
-    try:
+        RCLONE_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=RCLONE_CONFIG_DIR, delete=False) as stream:
+            candidate = Path(stream.name)
+            stream.write(config)
         result = subprocess.run(
-            ['rclone', 'lsd', 'dropbox:', '--config', str(RCLONE_CONFIG_FILE)],
-            capture_output=True, text=True, timeout=30
+            ['rclone', 'lsd', f'{provider}:', '--config', str(candidate)],
+            capture_output=True, text=True, timeout=30,
         )
-        if result.returncode != 0:
-            # Clean up on failure
-            RCLONE_CONFIG_FILE.unlink(missing_ok=True)
-            error = result.stderr.strip()[:300]
-            return jsonify({'error': f'Connection test failed: {error}'}), 400
+        if result.returncode:
+            return jsonify({'error': 'Connection test failed. Check your backup connection details.'}), 400
+        with BACKUP_LOCK_FILE.open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.utime(candidate, None)
+            candidate.replace(RCLONE_CONFIG_FILE)
     except subprocess.TimeoutExpired:
-        RCLONE_CONFIG_FILE.unlink(missing_ok=True)
         return jsonify({'error': 'Connection test timed out'}), 400
     except FileNotFoundError:
-        RCLONE_CONFIG_FILE.unlink(missing_ok=True)
         return jsonify({'error': 'rclone is not installed'}), 500
-
-    return jsonify({'success': True, 'message': 'Dropbox connected successfully'})
+    except BlockingIOError:
+        return jsonify({'error': 'A backup or restore is already in progress'}), 409
+    finally:
+        if candidate:
+            candidate.unlink(missing_ok=True)
+    return jsonify({'success': True, 'provider': provider})
 
 
 @app.route('/api/backup/configure', methods=['DELETE'])
 @api_admin_required
 def api_backup_disconnect():
-    """Disconnect Dropbox backup"""
-    RCLONE_CONFIG_FILE.unlink(missing_ok=True)
-    return jsonify({'success': True, 'message': 'Dropbox disconnected'})
+    """Disconnect the active backup provider."""
+    try:
+        with BACKUP_LOCK_FILE.open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            RCLONE_CONFIG_FILE.unlink(missing_ok=True)
+    except BlockingIOError:
+        return jsonify({'error': 'A backup or restore is already in progress'}), 409
+    return jsonify({'success': True})
 
 
 @app.route('/api/backup/history', methods=['GET'])

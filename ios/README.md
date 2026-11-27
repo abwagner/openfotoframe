@@ -59,7 +59,7 @@ Simulator builds can continue using `CODE_SIGNING_ALLOWED=NO` without a team.
 | Next/previous, pause/play, current slide count | Native Frame tab, synchronized with the server every five seconds while active |
 | Full live slideshow, groups, crops, mat textures, transitions | Frame → Watch Slideshow; full screen with display sleep disabled while open |
 | HDMI-CEC on/off tests and schedules, local/Tailscale network info | Settings → TV Power Schedules & Network; opens the web Settings tab |
-| Dropbox configuration, disconnect, manual/scheduled backup, restore, history | Settings → Backup, Restore & History |
+| Dropbox or OpenCloud configuration, disconnect, manual/scheduled backup, restore, history | Settings → Backup, Restore & History |
 | Add/delete users and reset passwords | Settings → Manage Users |
 | Change own password, TOTP enrollment, passkey enrollment, recovery codes | Settings → account/security screens; passkeys require the domain setup below |
 | Sign out or switch servers | Settings → Sign Out / Disconnect This Frame |

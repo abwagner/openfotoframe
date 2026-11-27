@@ -14,7 +14,7 @@ A self-hosted photo frame for Raspberry Pi and Linux, managed from a browser or 
 - Run fullscreen in a browser or Chromium kiosk.
 - Manage user accounts with optional multi-factor authentication.
 - Schedule TV power with HDMI-CEC.
-- Back up photos and settings to Dropbox.
+- Back up photos and settings to Dropbox or OpenCloud.
 
 ## General-release work
 

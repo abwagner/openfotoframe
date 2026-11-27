@@ -32,7 +32,7 @@ Browser-session mutations require a current CSRF token in addition to authentica
 | `/api/groups` | GET/POST | User | List or create image groups |
 | `/api/groups/<id>` | PATCH/DELETE | User | Update or delete an image group |
 | `/api/backup/status` | GET | Admin | Get backup configuration status |
-| `/api/backup/configure` | POST/DELETE | Admin | Connect or disconnect Dropbox |
+| `/api/backup/configure` | POST/DELETE | Admin | Connect or disconnect the active Dropbox or OpenCloud backup destination |
 | `/api/backup/run` | POST | Admin | Run a backup now |
 | `/api/backup/restore` | POST | Admin | Restore from backup |
 | `/api/backup/history` | GET | Admin | Get backup history |

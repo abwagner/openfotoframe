@@ -39,7 +39,7 @@ struct SettingsView: View {
             }
             if session.isAdmin {
                 Section("Administration") {
-                    Button { web = .init(title: "Dropbox Backup", path: "backup") } label: {
+                    Button { web = .init(title: "Backup & Restore", path: "backup") } label: {
                         Label("Backup, Restore & History", systemImage: "externaldrive.badge.icloud")
                     }
                     Button { web = .init(title: "User Management", path: "admin/users") } label: {

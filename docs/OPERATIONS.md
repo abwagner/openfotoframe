@@ -15,28 +15,36 @@ These commands are run via SSH on the host machine:
 | Exit kiosk temporarily | Press `Ctrl+Alt+F1` to switch to terminal |
 | Return to kiosk | Press `Ctrl+Alt+F7` to switch back to desktop |
 
-## Backup (Dropbox)
+## Cloud backups
 
-The app supports cloud backup of your photos and settings to Dropbox via [rclone](https://rclone.org/).
+The app supports cloud backup of your photos and settings to Dropbox or OpenCloud via [rclone](https://rclone.org/).
 
 ### Setup
 
 1. Navigate to `/backup` (admin only)
-2. Generate a Dropbox OAuth token and paste it into the configuration form
-3. The app writes an rclone config and verifies the connection
+2. Choose a provider. For Dropbox, paste the JSON from `rclone authorize dropbox`.
+   For OpenCloud, copy the HTTPS WebDAV URL from the Space details, then enter your
+   username (or account UUID, depending on the identity provider) and a revocable
+   [OpenCloud app token](https://docs.opencloud.eu/docs/next/user/admin/app-tokens/).
+3. Connect to verify the new destination. Once verified, it becomes the active
+   destination for manual and scheduled backups and restores. Only one destination
+   is active at a time; switching providers keeps the old provider's remote files.
+4. Choose a dedicated backup folder, then run **Backup Now**. Backup synchronizes
+   the app's uploads and data into this folder, so avoid using a folder shared with
+   unrelated files.
 
 ### Features
 
 - **Manual backup/restore** — Run a backup or restore from the `/backup` page
 - **Scheduled backups** — Set a daily backup time (default: 3:00 AM)
-- **Custom path** — Choose the Dropbox folder path for backups
+- **Custom path** — Choose the destination folder for backups
 - **History** — View past backup results on the `/backup` page
-- **Disconnect** — Remove the Dropbox connection at any time
+- **Disconnect** — Remove the active connection at any time
 
 ### Requirements
 
 - `rclone` must be installed in the Docker container (included in the Dockerfile)
-- A Dropbox account with an OAuth token
+- A Dropbox OAuth token or an OpenCloud Space with WebDAV and app-token access
 
 ## CI/CD Deployment
 

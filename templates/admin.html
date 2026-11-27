@@ -100,9 +100,12 @@
                 </div>
             </div>
 
-            <!-- Setup Panel (shown when not configured) -->
+            <!-- Backup providers -->
             <div class="panel" id="setup-panel" style="display:none;">
-                <h2>Connect Dropbox</h2>
+                <h2>Backup Destination</h2>
+                <p class="help-text">One destination is active at a time. Connecting a new destination changes where future backups go.</p>
+                <details>
+                <summary>Dropbox</summary>
                 <p style="font-size:0.9rem; color:#aaa; margin-bottom:15px;">
                     To enable backups, authorize rclone with your Dropbox account:
                 </p>
@@ -122,6 +125,26 @@
                 <button class="btn btn-success" data-onclick="configureBackup()" id="connect-btn" style="width:100%;">
                     Connect Dropbox
                 </button>
+                </details>
+                <details>
+                    <summary>OpenCloud</summary>
+                    <p class="help-text">Copy the WebDAV URL from your OpenCloud Space and create an app token in your OpenCloud account settings.</p>
+                    <div class="setting-group">
+                        <label for="opencloud-url">OpenCloud WebDAV URL</label>
+                        <input id="opencloud-url" type="url" placeholder="https://cloud.example.com/dav/spaces/…">
+                    </div>
+                    <div class="setting-group">
+                        <label for="opencloud-username">OpenCloud username</label>
+                        <input id="opencloud-username" type="text" autocomplete="off">
+                    </div>
+                    <div class="setting-group">
+                        <label for="opencloud-token">OpenCloud app token</label>
+                        <input id="opencloud-token" type="password" autocomplete="off">
+                    </div>
+                    <button class="btn btn-success" data-onclick="configureBackup('opencloud')" id="opencloud-connect-btn">
+                        Connect OpenCloud
+                    </button>
+                </details>
             </div>
 
             <!-- Controls Panel (shown when configured) -->
@@ -129,11 +152,11 @@
                 <h2>Backup Controls</h2>
                 <div class="btn-row">
                     <button class="btn btn-success" data-onclick="triggerBackup()" id="backup-now-btn">Backup Now</button>
-                    <button class="btn btn-primary" data-onclick="triggerRestore()" id="restore-now-btn">Restore from Dropbox</button>
-                    <button class="btn btn-danger" data-onclick="disconnectBackup()">Disconnect Dropbox</button>
+                    <button class="btn btn-primary" data-onclick="triggerRestore()" id="restore-now-btn">Restore Backup</button>
+                    <button class="btn btn-danger" data-onclick="disconnectBackup()">Disconnect Backup</button>
                 </div>
                 <p class="help-text" style="margin-top:-5px;">
-                    Restore copies photos and settings from Dropbox without deleting local files.
+                    Restore copies photos and settings from the backup without deleting local files.
                     Login credentials and session keys are not overwritten.
                 </p>
             </div>
@@ -147,9 +170,9 @@
                     <p class="help-text">Backups run automatically once per day at this time.</p>
                 </div>
                 <div class="setting-group">
-                    <label>Dropbox Folder</label>
+                    <label>Backup Folder</label>
                     <input type="text" id="backup-path" value="PhotoFrameBackup" data-onchange="saveBackupSettings()">
-                    <p class="help-text">Files are backed up to this folder in your Dropbox.</p>
+                    <p class="help-text">Files are backed up to this folder on the active destination.</p>
                 </div>
                 <div class="setting-group">
                     <label>Max history entries</label>

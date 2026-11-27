@@ -108,10 +108,11 @@ function renderStatus(status) {
     const settings = document.getElementById('settings-panel');
     const historyPanel = document.getElementById('history-panel');
 
+    const provider = status.provider === 'opencloud' ? 'OpenCloud' : 'Dropbox';
     if (status.restore_in_progress) {
         dot.className = 'status-dot blue';
         text.textContent = 'Restore in progress...';
-        meta.textContent = 'Copying files from Dropbox';
+        meta.textContent = `Copying files from ${provider}`;
         if (!pollTimer) pollTimer = setInterval(loadBackupStatus, 5000);
     } else if (status.in_progress) {
         dot.className = 'status-dot blue';
@@ -121,7 +122,7 @@ function renderStatus(status) {
     } else if (!status.configured) {
         dot.className = 'status-dot gray';
         text.textContent = 'Not configured';
-        meta.textContent = 'Connect your Dropbox account to enable backups.';
+        meta.textContent = 'Connect Dropbox or OpenCloud to enable backups.';
         clearPollTimer();
     } else if (status.last_result === 'success' || status.last_result === 'no_changes') {
         dot.className = 'status-dot green';
@@ -142,7 +143,8 @@ function renderStatus(status) {
         clearPollTimer();
     }
 
-    setup.style.display    = status.configured ? 'none'  : 'block';
+    setup.style.display    = 'block';
+    if (status.configured) text.textContent = `${provider} · ${text.textContent}`;
     controls.style.display = status.configured ? 'block' : 'none';
     settings.style.display = status.configured ? 'block' : 'none';
     historyPanel.style.display  = status.configured ? 'block' : 'none';
@@ -157,7 +159,7 @@ function renderStatus(status) {
     backupBtn.disabled  = busy;
     backupBtn.textContent  = status.in_progress ? 'Backing up...' : 'Backup Now';
     restoreBtn.disabled = busy;
-    restoreBtn.textContent = status.restore_in_progress ? 'Restoring...' : 'Restore from Dropbox';
+    restoreBtn.textContent = status.restore_in_progress ? 'Restoring...' : 'Restore Backup';
 }
 
 function formatMeta(status) {
@@ -197,22 +199,30 @@ function escHtml(text) {
     return d.innerHTML;
 }
 
-async function configureBackup() {
-    const token = document.getElementById('dropbox-token').value.trim();
-    if (!token) { showMessage('Please paste a token', 'error'); return; }
-    const btn = document.getElementById('connect-btn');
+async function configureBackup(provider = 'dropbox') {
+    const opencloud = provider === 'opencloud';
+    const name = opencloud ? 'OpenCloud' : 'Dropbox';
+    const tokenField = document.getElementById(opencloud ? 'opencloud-token' : 'dropbox-token');
+    const payload = { provider, token: tokenField.value.trim() };
+    if (!payload.token) { showMessage('Please paste a token', 'error'); return; }
+    if (opencloud) {
+        payload.url = document.getElementById('opencloud-url').value.trim();
+        payload.username = document.getElementById('opencloud-username').value.trim();
+        if (!payload.url || !payload.username) { showMessage('Enter the WebDAV URL and username', 'error'); return; }
+    }
+    const btn = document.getElementById(opencloud ? 'opencloud-connect-btn' : 'connect-btn');
     btn.disabled = true; btn.textContent = 'Connecting...';
     try {
         const res = await fetch('/api/backup/configure', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token })
+            body: JSON.stringify(payload)
         });
         const data = await res.json();
-        if (res.ok) { showMessage('Dropbox connected successfully', 'success'); loadBackupStatus(); }
+        if (res.ok) { tokenField.value = ''; showMessage(`${name} connected successfully`, 'success'); loadBackupStatus(); }
         else showMessage(data.error || 'Failed to connect', 'error');
     } catch (err) { showMessage('Connection failed: ' + err.message, 'error'); }
-    finally { btn.disabled = false; btn.textContent = 'Connect Dropbox'; }
+    finally { btn.disabled = false; btn.textContent = `Connect ${name}`; }
 }
 
 async function triggerBackup() {
@@ -227,22 +237,22 @@ async function triggerBackup() {
 }
 
 async function triggerRestore() {
-    if (!confirm('Restore from Dropbox? This copies photos and settings from your backup. Local files not in the backup are kept. Login credentials will not be changed.')) return;
+    if (!confirm('Restore from the active backup destination? This copies photos and settings from your backup. Local files not in the backup are kept. Login credentials will not be changed.')) return;
     const btn = document.getElementById('restore-now-btn');
     btn.disabled = true; btn.textContent = 'Starting...';
     try {
         const res = await fetch('/api/backup/restore', { method: 'POST' });
         const data = await res.json();
         if (res.ok) { showMessage('Restore started', 'success'); pollTimer = setInterval(loadBackupStatus, 5000); loadBackupStatus(); }
-        else { showMessage(data.error || 'Failed to start restore', 'error'); btn.disabled = false; btn.textContent = 'Restore from Dropbox'; }
-    } catch (err) { showMessage('Failed: ' + err.message, 'error'); btn.disabled = false; btn.textContent = 'Restore from Dropbox'; }
+        else { showMessage(data.error || 'Failed to start restore', 'error'); btn.disabled = false; btn.textContent = 'Restore Backup'; }
+    } catch (err) { showMessage('Failed: ' + err.message, 'error'); btn.disabled = false; btn.textContent = 'Restore Backup'; }
 }
 
 async function disconnectBackup() {
-    if (!confirm('Disconnect Dropbox? Existing backups in Dropbox will not be deleted.')) return;
+    if (!confirm('Disconnect the active backup destination? Existing remote backups will be kept.')) return;
     try {
         const res = await fetch('/api/backup/configure', { method: 'DELETE' });
-        if (res.ok) { showMessage('Dropbox disconnected', 'success'); loadBackupStatus(); }
+        if (res.ok) { showMessage('Backup destination disconnected', 'success'); loadBackupStatus(); }
     } catch { showMessage('Failed to disconnect', 'error'); }
 }
 

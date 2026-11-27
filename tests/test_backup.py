@@ -1,12 +1,33 @@
 """Tests for Backup API: status, configure, run, restore, disconnect, history, settings."""
 
 import json
+from stat import S_IMODE
+from subprocess import CompletedProcess
 from unittest.mock import patch, MagicMock
+
+import pytest
 
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import app as photo_app
+
+
+@pytest.fixture(autouse=True)
+def isolated_backup_paths(monkeypatch, tmp_dirs):
+    _, data = tmp_dirs
+    monkeypatch.setattr(photo_app, 'RCLONE_CONFIG_DIR', data / 'rclone')
+    monkeypatch.setattr(photo_app, 'RCLONE_CONFIG_FILE', data / 'rclone' / 'rclone.conf')
+    monkeypatch.setattr(photo_app, 'BACKUP_LOCK_FILE', data / '.backup.lock')
+    monkeypatch.setattr(photo_app, 'BACKUP_LOG_FILE', data / 'backup_log.json')
+
+
+OPENCLOUD = {
+    'provider': 'opencloud',
+    'url': 'https://opencloud.example.test/remote.php/dav/spaces/space-id/',
+    'username': 'backup-user',
+    'token': 'test-app-token',
+}
 
 
 def _get_admin_client(client):
@@ -118,6 +139,65 @@ class TestBackupConfigure:
         resp = client.delete('/api/backup/configure')
         assert resp.status_code == 200
         assert not rclone_config.exists()
+
+    def test_opencloud_connect_backup_and_restore(self, auth_client):
+        def rclone(args, **kwargs):
+            assert OPENCLOUD['token'] not in ' '.join(args)
+            if args[1] == 'obscure':
+                assert kwargs['input'] == OPENCLOUD['token'] + '\n'
+                return CompletedProcess(args, 0, 'obscured-token\n', '')
+            candidate = Path(args[args.index('--config') + 1])
+            assert S_IMODE(candidate.stat().st_mode) == 0o600
+            assert 'vendor = infinitescale' in candidate.read_text()
+            return CompletedProcess(args, 0, '', '')
+
+        with patch('app.subprocess.run', side_effect=rclone) as run:
+            photo_app.save_backup_log({
+                'last_backup': '2001-01-01T00:00:00',
+                'last_result': 'success',
+                'history': [],
+            })
+            response = auth_client.post('/api/backup/configure', json=OPENCLOUD)
+            assert response.status_code == 200
+            assert auth_client.get('/api/backup/status').get_json()['provider'] == 'opencloud'
+            # A successful old Dropbox run must never skip the first OpenCloud backup.
+            with patch('app._files_changed_since', return_value=False):
+                assert photo_app.run_backup()['success']
+            assert photo_app.run_restore()['success']
+        commands = [call.args[0] for call in run.call_args_list]
+        assert commands[1][1:3] == ['lsd', 'opencloud:']
+        for index, direction, path in [(2, 'copy', 'uploads'), (3, 'check', 'uploads'),
+                                       (4, 'copy', 'data'), (5, 'check', 'data'),
+                                       (6, 'copy', 'uploads'), (7, 'copy', 'data')]:
+            assert commands[index][1] == direction
+            assert f'opencloud:PhotoFrameBackup/{path}' in commands[index]
+
+    def test_failed_opencloud_connection_preserves_dropbox(self, auth_client):
+        config = photo_app.RCLONE_CONFIG_FILE
+        config.parent.mkdir()
+        original = '[dropbox]\ntype = dropbox\n'
+        config.write_text(original)
+        with patch('app.subprocess.run', side_effect=[
+            CompletedProcess([], 0, 'obscured-token\n', ''),
+            CompletedProcess([], 1, '', 'upstream diagnostic with test-app-token'),
+        ]):
+            response = auth_client.post('/api/backup/configure', json=OPENCLOUD)
+        assert response.status_code == 400
+        assert OPENCLOUD['token'] not in response.get_data(as_text=True)
+        assert config.read_text() == original
+        assert list(config.parent.iterdir()) == [config]
+
+    @pytest.mark.parametrize('url', [
+        'http://cloud.example.test/dav/spaces/id/',
+        'https://user:password@cloud.example.test/dav/spaces/id/',
+        'https://cloud.example.test/admin/',
+        'https://cloud.example.test/dav/spaces/id/?token=secret',
+    ])
+    def test_invalid_opencloud_url_is_rejected_before_connecting(self, auth_client, url):
+        with patch('app.subprocess.run') as run:
+            response = auth_client.post('/api/backup/configure', json={**OPENCLOUD, 'url': url})
+        assert response.status_code == 400
+        run.assert_not_called()
 
 
 class TestBackupRun:

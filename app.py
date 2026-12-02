@@ -1230,7 +1230,6 @@ def _profile_snapshot_url(slide, profile):
 
 # ============ Backup Management ============
 
-backup_lock = threading.Lock()
 backup_in_progress = False
 
 
@@ -1247,8 +1246,14 @@ def save_backup_log(log_data):
     max_history = load_settings().get('max_backup_history', 30)
     if len(log_data.get('history', [])) > max_history:
         log_data['history'] = log_data['history'][-max_history:]
-    with open(BACKUP_LOG_FILE, 'w') as f:
-        json.dump(log_data, f, indent=2)
+    with tempfile.NamedTemporaryFile(mode='w', dir=BACKUP_LOG_FILE.parent, delete=False) as stream:
+        pending = Path(stream.name)
+        try:
+            json.dump(log_data, stream, indent=2)
+            stream.flush()
+            pending.replace(BACKUP_LOG_FILE)
+        finally:
+            pending.unlink(missing_ok=True)
 
 
 def _files_changed_since(since_ts, *folders, exclude_names=None):
@@ -1268,17 +1273,25 @@ def _files_changed_since(since_ts, *folders, exclude_names=None):
     return False
 
 
-def backup_provider():
-    """Return the active rclone remote, including existing Dropbox configs."""
-    try:
-        sections = RCLONE_CONFIG_FILE.read_text().splitlines()
-    except FileNotFoundError:
-        return None
-    return next((name for name in ('opencloud', 'dropbox') if f'[{name}]' in sections), None)
+def backup_config_file(provider):
+    # Keep the existing Dropbox file in place, including rclone token refreshes.
+    return RCLONE_CONFIG_FILE if provider == 'dropbox' else RCLONE_CONFIG_DIR / 'opencloud.conf'
+
+
+def backup_providers():
+    configured = []
+    for provider in ('dropbox', 'opencloud'):
+        try:
+            sections = backup_config_file(provider).read_text().splitlines()
+        except FileNotFoundError:
+            continue
+        if f'[{provider}]' in sections:
+            configured.append(provider)
+    return configured
 
 
 def is_backup_configured():
-    return backup_provider() is not None
+    return bool(backup_providers())
 
 
 def get_backup_settings():
@@ -1291,128 +1304,88 @@ def get_backup_settings():
     }
 
 
-def run_backup():
-    """Run rclone backup to the configured provider"""
-    global backup_in_progress
-
-    # File-based lock to prevent concurrent runs across workers
-    try:
-        lock_fd = open(BACKUP_LOCK_FILE, 'w')
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except (IOError, OSError):
-        return {'success': False, 'error': 'Backup already in progress'}
-
-    backup_in_progress = True
-    start_time = datetime.now()
-    log = load_backup_log()
-
-    try:
-        provider = backup_provider()
-        if not provider:
-            return {'success': False, 'error': 'Backup not configured'}
-        # Skip if nothing has changed since the last successful backup
-        last_backup_str = log.get('last_backup')
-        if log.get('last_result') == 'success' and last_backup_str:
-            try:
-                last_ts = datetime.fromisoformat(last_backup_str).timestamp()
-                if RCLONE_CONFIG_FILE.stat().st_mtime <= last_ts and \
-                   not _files_changed_since(last_ts, UPLOAD_FOLDER) and \
-                   not _files_changed_since(last_ts, DATA_FOLDER, exclude_names=BACKUP_DATA_EXCLUDES):
-                    log['history'].append({
-                        'timestamp': start_time.isoformat(),
-                        'result': 'no_changes',
-                        'duration_seconds': 0
-                    })
-                    save_backup_log(log)
-                    return {'success': True, 'no_changes': True}
-            except (ValueError, OSError):
-                pass  # Can't determine — proceed with backup
-
-        backup_settings = get_backup_settings()
-        remote_path = backup_settings['backup_path']
-        config = str(RCLONE_CONFIG_FILE)
-
-        # OpenCloud retains remote extras. Older Dropbox installs keep their
-        # existing sync behavior until their administrator switches providers.
-        command = 'copy' if provider == 'opencloud' else 'sync'
-        results = []
-        for folder, suffix, filters in (
-            (UPLOAD_FOLDER, 'uploads', []),
-            (DATA_FOLDER, 'data', BACKUP_DATA_FILTERS),
-        ):
-            remote = f'{provider}:{remote_path}/{suffix}'
-            paths = [str(folder), remote, '--config', config, *filters]
-            transfer_flags = ['--create-empty-src-dirs'] if provider == 'opencloud' else []
-            result = subprocess.run(['rclone', command, *paths, *transfer_flags],
-                                    capture_output=True, text=True, timeout=3600)
-            results.append(result)
-            if provider == 'opencloud' and result.returncode == 0:
-                results.append(subprocess.run(
-                    ['rclone', 'check', *paths, '--one-way', '--download'],
-                    capture_output=True, text=True, timeout=3600,
-                ))
-
-        duration = (datetime.now() - start_time).total_seconds()
-
-        if any(result.returncode for result in results):
-            error_msg = ('OpenCloud backup or downloaded-content verification failed.'
-                         if provider == 'opencloud' else ''.join(result.stderr or '' for result in results))
-            error_msg = error_msg.strip()[:500]
-            log['last_backup'] = start_time.isoformat()
-            log['last_result'] = 'error'
-            log['last_error'] = error_msg
-            log['history'].append({
-                'timestamp': start_time.isoformat(),
-                'result': 'error',
-                'error': error_msg,
-                'duration_seconds': round(duration, 1)
-            })
-            save_backup_log(log)
-            return {'success': False, 'error': error_msg}
-
-        log['last_backup'] = start_time.isoformat()
-        log['last_result'] = 'success'
-        log['last_error'] = None
-        log['history'].append({
-            'timestamp': start_time.isoformat(),
-            'result': 'success',
-            'duration_seconds': round(duration, 1)
-        })
-        save_backup_log(log)
-        return {'success': True, 'duration_seconds': round(duration, 1)}
-
-    except subprocess.TimeoutExpired:
-        log['last_backup'] = start_time.isoformat()
-        log['last_result'] = 'error'
-        log['last_error'] = 'Backup timed out after 1 hour'
-        log['history'].append({
-            'timestamp': start_time.isoformat(),
-            'result': 'error',
-            'error': 'Backup timed out after 1 hour'
-        })
-        save_backup_log(log)
-        return {'success': False, 'error': 'Backup timed out'}
-
-    except Exception as e:
-        error_msg = str(e)[:500]
-        log['last_backup'] = start_time.isoformat()
-        log['last_result'] = 'error'
-        log['last_error'] = error_msg
-        log['history'].append({
-            'timestamp': start_time.isoformat(),
-            'result': 'error',
-            'error': error_msg
-        })
-        save_backup_log(log)
-        return {'success': False, 'error': error_msg}
-
-    finally:
-        backup_in_progress = False
+def _backup_destination(provider, remote_path, previous):
+    config_file = backup_config_file(provider)
+    if previous.get('result') in ('success', 'no_changes') and previous.get('last_backup'):
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            lock_fd.close()
-        except Exception:
+            last_ts = datetime.fromisoformat(previous['last_backup']).timestamp()
+            if (previous.get('path') == remote_path and config_file.stat().st_mtime <= last_ts
+                    and not _files_changed_since(last_ts, UPLOAD_FOLDER)
+                    and not _files_changed_since(last_ts, DATA_FOLDER, exclude_names=BACKUP_DATA_EXCLUDES)):
+                return 'no_changes', None
+        except (ValueError, OSError):
             pass
+
+    # OpenCloud retains remote extras. Existing Dropbox destinations still sync.
+    command = 'copy' if provider == 'opencloud' else 'sync'
+    transfer_flags = ['--create-empty-src-dirs'] if provider == 'opencloud' else []
+    for folder, suffix, filters in (
+        (UPLOAD_FOLDER, 'uploads', []),
+        (DATA_FOLDER, 'data', BACKUP_DATA_FILTERS),
+    ):
+        remote = f'{provider}:{remote_path}/{suffix}'
+        paths = [str(folder), remote, '--config', str(config_file), *filters]
+        result = subprocess.run(['rclone', command, *paths, *transfer_flags],
+                                capture_output=True, text=True, timeout=3600)
+        if result.returncode:
+            return 'error', f'{provider} backup transfer failed.'
+        if provider == 'opencloud':
+            result = subprocess.run(['rclone', 'check', *paths, '--one-way', '--download'],
+                                    capture_output=True, text=True, timeout=3600)
+            if result.returncode:
+                return 'error', 'OpenCloud downloaded-content verification failed.'
+    return 'success', None
+
+
+def run_backup():
+    """Back up to every connected destination. A failure never skips the other."""
+    global backup_in_progress
+    try:
+        with BACKUP_LOCK_FILE.open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            providers = backup_providers()
+            if not providers:
+                return {'success': False, 'error': 'Backup not configured'}
+            backup_in_progress = True
+            try:
+                log = load_backup_log()
+                states = log.setdefault('destinations', {})
+                remote_path = get_backup_settings()['backup_path']
+                results = {}
+                for provider in providers:
+                    started = datetime.now()
+                    previous = states.get(provider, {})
+                    try:
+                        result, error = _backup_destination(provider, remote_path, previous)
+                    except subprocess.TimeoutExpired:
+                        result, error = 'error', 'Backup command timed out after 1 hour.'
+                    except OSError:
+                        result, error = 'error', 'Could not run rclone or read backup configuration.'
+                    entry = {
+                        'provider': provider, 'timestamp': started.isoformat(), 'result': result,
+                        'duration_seconds': round((datetime.now() - started).total_seconds(), 1),
+                    }
+                    if error:
+                        entry['error'] = error
+                    states[provider] = {
+                        'path': remote_path, 'result': result, 'error': error,
+                        'last_backup': started.isoformat() if result == 'success' else previous.get('last_backup'),
+                    }
+                    log['history'].append(entry)
+                    results[provider] = result
+                    failures = [key for key, value in results.items() if value == 'error']
+                    log['last_backup'] = started.isoformat()
+                    log['last_result'] = 'error' if failures else (
+                        'no_changes' if all(value == 'no_changes' for value in results.values()) else 'success'
+                    )
+                    log['last_error'] = f"Backup failed for {', '.join(failures)}." if failures else None
+                    save_backup_log(log)
+                return {'success': not failures, 'results': results,
+                        'no_changes': log['last_result'] == 'no_changes'}
+            finally:
+                backup_in_progress = False
+    except BlockingIOError:
+        return {'success': False, 'error': 'Backup already in progress'}
 
 
 def run_backup_async():
@@ -1424,7 +1397,7 @@ def run_backup_async():
 restore_in_progress = False
 
 
-def run_restore():
+def run_restore(provider=None):
     """Restore photos and data from the configured backup"""
     global restore_in_progress
 
@@ -1439,12 +1412,13 @@ def run_restore():
     start_time = datetime.now()
 
     try:
-        provider = backup_provider()
-        if not provider:
-            return {'success': False, 'error': 'Backup not configured'}
-        backup_settings = get_backup_settings()
-        remote_path = backup_settings['backup_path']
-        config = str(RCLONE_CONFIG_FILE)
+        providers = backup_providers()
+        if provider is None and len(providers) == 1:
+            provider = providers[0]
+        if provider not in providers:
+            return {'success': False, 'error': 'Choose a connected backup destination'}
+        remote_path = get_backup_settings()['backup_path']
+        config = str(backup_config_file(provider))
 
         # Restore uploads (use copy so we don't delete local files missing from remote)
         result1 = subprocess.run(
@@ -1483,9 +1457,9 @@ def run_restore():
             pass
 
 
-def run_restore_async():
+def run_restore_async(provider):
     """Run restore in a background thread"""
-    thread = threading.Thread(target=run_restore, daemon=True)
+    thread = threading.Thread(target=run_restore, args=(provider,), daemon=True)
     thread.start()
 
 
@@ -3110,7 +3084,7 @@ def backup_page():
 @api_admin_required
 def api_backup_status():
     """Get backup status"""
-    provider = backup_provider()
+    providers = backup_providers()
     log = load_backup_log()
     backup_settings = get_backup_settings()
 
@@ -3121,8 +3095,10 @@ def api_backup_status():
         next_run = job.next_run_time.isoformat()
 
     return jsonify({
-        'configured': provider is not None,
-        'provider': provider,
+        'configured': bool(providers),
+        'provider': providers[0] if len(providers) == 1 else None,
+        'providers': providers,
+        'destinations': {provider: log.get('destinations', {}).get(provider, {}) for provider in providers},
         'in_progress': backup_in_progress,
         'restore_in_progress': restore_in_progress,
         'last_backup': log.get('last_backup'),
@@ -3147,6 +3123,13 @@ def api_backup_run():
     return jsonify({'success': True, 'message': 'Backup started'})
 
 
+def resolve_backup_destination(provider):
+    providers = backup_providers()
+    if provider is None and len(providers) == 1:
+        return providers[0]
+    return provider if provider in providers else None
+
+
 @app.route('/api/backup/restore', methods=['POST'])
 @api_admin_required
 def api_backup_restore():
@@ -3155,7 +3138,10 @@ def api_backup_restore():
         return jsonify({'error': 'A backup or restore is already in progress'}), 409
     if not is_backup_configured():
         return jsonify({'error': 'Backup not configured'}), 400
-    run_restore_async()
+    provider = resolve_backup_destination(request.args.get('provider'))
+    if provider is None:
+        return jsonify({'error': 'Choose a connected backup destination.'}), 400
+    run_restore_async(provider)
     return jsonify({'success': True, 'message': 'Restore started'})
 
 
@@ -3223,7 +3209,7 @@ def api_backup_configure():
         with BACKUP_LOCK_FILE.open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             os.utime(candidate, None)
-            candidate.replace(RCLONE_CONFIG_FILE)
+            candidate.replace(backup_config_file(provider))
     except subprocess.TimeoutExpired:
         return jsonify({'error': 'Connection test timed out'}), 400
     except FileNotFoundError:
@@ -3243,7 +3229,10 @@ def api_backup_disconnect():
     try:
         with BACKUP_LOCK_FILE.open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            RCLONE_CONFIG_FILE.unlink(missing_ok=True)
+            provider = resolve_backup_destination(request.args.get('provider'))
+            if provider is None:
+                return jsonify({'error': 'Choose a connected backup destination.'}), 400
+            backup_config_file(provider).unlink(missing_ok=True)
     except BlockingIOError:
         return jsonify({'error': 'A backup or restore is already in progress'}), 409
     return jsonify({'success': True})

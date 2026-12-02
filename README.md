@@ -125,7 +125,7 @@ tokens, cookies, recovery material, and CSRF values are never included.
 | Upload | `/upload` | Upload photos, adjust settings |
 | Gallery | `/gallery` | Manage photos (show/hide/delete) |
 | Display | `/display` | Fullscreen slideshow for TV |
-| Backup | `/backup` | Dropbox backup management (admin only) |
+| Backup | `/backup` | Dropbox and OpenCloud backups (admin only) |
 | Users | `/admin/users` | User management (admin only) |
 
 ## User Roles
@@ -245,28 +245,31 @@ If you had photos uploaded before duplicate detection was added, run the backfil
 POST /api/gallery/backfill-hashes  (Admin only)
 ```
 
-## Backup (Dropbox)
+## Cloud backups
 
-The app supports cloud backup of your photos and settings to Dropbox via [rclone](https://rclone.org/).
+The app supports cloud backup of your photos and settings to Dropbox, OpenCloud, or both via [rclone](https://rclone.org/).
 
 ### Setup
 
 1. Navigate to `/backup` (admin only)
-2. Generate a Dropbox OAuth token and paste it into the configuration form
-3. The app writes an rclone config and verifies the connection
+2. Connect Dropbox with the JSON from `rclone authorize dropbox`, or connect
+   OpenCloud with its HTTPS Space WebDAV URL, username and app token. You can connect both.
+3. Both manual and scheduled backups run against every connected destination.
+   Keep a dedicated backup folder on each provider. Pick one destination when
+   restoring or disconnecting a provider.
 
 ### Features
 
 - **Manual backup/restore** — Run a backup or restore from the `/backup` page
 - **Scheduled backups** — Set a daily backup time (default: 3:00 AM)
-- **Custom path** — Choose the Dropbox folder path for backups
-- **History** — View past backup results on the `/backup` page
-- **Disconnect** — Remove the Dropbox connection at any time
+- **Custom path** — Choose the backup folder name used on each destination
+- **History** — View past backup results by destination on the `/backup` page
+- **Disconnect** — Disconnect either provider independently
 
 ### Requirements
 
 - `rclone` must be installed in the Docker container (included in the Dockerfile)
-- A Dropbox account with an OAuth token
+- A Dropbox OAuth token, an OpenCloud app token, or both
 
 ## Trusted HTTPS (Let's Encrypt)
 
@@ -513,9 +516,9 @@ requirement because only Caddy publishes host ports.
 | `/api/groups` | GET/POST | User | List or create image groups |
 | `/api/groups/<id>` | PATCH/DELETE | User | Update or delete an image group |
 | `/api/backup/status` | GET | Admin | Get backup configuration status |
-| `/api/backup/configure` | POST/DELETE | Admin | Connect or disconnect Dropbox |
-| `/api/backup/run` | POST | Admin | Run a backup now |
-| `/api/backup/restore` | POST | Admin | Restore from backup |
+| `/api/backup/configure` | POST/DELETE | Admin | Connect Dropbox or OpenCloud; select `?provider=dropbox` or `?provider=opencloud` when disconnecting |
+| `/api/backup/run` | POST | Admin | Run a backup now to all connected destinations |
+| `/api/backup/restore` | POST | Admin | Restore from a backup; select `?provider=dropbox` or `?provider=opencloud` |
 | `/api/backup/history` | GET | Admin | Get backup history |
 | `/api/backup/settings` | POST | Admin | Update backup schedule/path |
 | `/api/admin/users` | POST | Admin | Create user |

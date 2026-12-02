@@ -193,6 +193,41 @@ class TestBackupConfigure:
         assert config.read_text() == original
         assert list(config.parent.iterdir()) == [config]
 
+    def test_connect_both_backup_both_and_disconnect_only_selected(self, auth_client):
+        config = photo_app.RCLONE_CONFIG_FILE
+        config.parent.mkdir()
+        original = '[dropbox]\ntype = dropbox\n'
+        config.write_text(original)
+        with patch('app.subprocess.run', side_effect=[
+            CompletedProcess([], 0, 'obscured-token\n', ''),
+            CompletedProcess([], 0, '', ''),
+        ]):
+            assert auth_client.post('/api/backup/configure', json=OPENCLOUD).status_code == 200
+        assert config.read_text() == original
+        assert auth_client.get('/api/backup/status').json['providers'] == ['dropbox', 'opencloud']
+
+        with patch('app.subprocess.run', side_effect=[
+            CompletedProcess([], 1, '', ''),  # Dropbox fails.
+            *[CompletedProcess([], 0, '', '') for _ in range(4)],  # OpenCloud still completes.
+        ]) as run:
+            assert photo_app.run_backup()['results'] == {'dropbox': 'error', 'opencloud': 'success'}
+        assert any('opencloud:PhotoFrameBackup/uploads' in call.args[0] for call in run.call_args_list)
+        status = auth_client.get('/api/backup/status').json
+        assert status['destinations']['dropbox']['result'] == 'error'
+        assert status['destinations']['opencloud']['last_backup']
+        assert [entry['provider'] for entry in auth_client.get('/api/backup/history').json['history']] == [
+            'dropbox', 'opencloud',
+        ]
+
+        assert auth_client.post('/api/backup/restore').status_code == 400
+        with patch('app.run_restore_async') as restore:
+            assert auth_client.post('/api/backup/restore?provider=opencloud').status_code == 200
+            restore.assert_called_once_with('opencloud')
+        assert auth_client.delete('/api/backup/configure').status_code == 400
+        assert auth_client.delete('/api/backup/configure?provider=opencloud').status_code == 200
+        assert auth_client.get('/api/backup/status').json['providers'] == ['dropbox']
+        assert config.read_text() == original
+
     @pytest.mark.parametrize('url', [
         'http://cloud.example.test/dav/spaces/id/',
         'https://user:password@cloud.example.test/dav/spaces/id/',

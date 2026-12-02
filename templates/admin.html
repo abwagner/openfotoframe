@@ -102,8 +102,8 @@
 
             <!-- Backup providers -->
             <div class="panel" id="setup-panel" style="display:none;">
-                <h2>Backup Destination</h2>
-                <p class="help-text">One destination is active at a time. Connecting a new destination changes where future backups go.</p>
+                <h2>Backup Destinations</h2>
+                <p class="help-text">Connect Dropbox, OpenCloud, or both. Each backup runs to every connected destination.</p>
                 <details>
                 <summary>Dropbox</summary>
                 <p style="font-size:0.9rem; color:#aaa; margin-bottom:15px;">
@@ -150,10 +150,14 @@
             <!-- Controls Panel (shown when configured) -->
             <div class="panel" id="controls-panel" style="display:none;">
                 <h2>Backup Controls</h2>
+                <button class="btn btn-success" data-onclick="triggerBackup()" id="backup-now-btn">Back Up All Destinations</button>
+                <div class="setting-group">
+                    <label for="backup-destination">Destination to restore from or disconnect</label>
+                    <select id="backup-destination"></select>
+                </div>
                 <div class="btn-row">
-                    <button class="btn btn-success" data-onclick="triggerBackup()" id="backup-now-btn">Backup Now</button>
                     <button class="btn btn-primary" data-onclick="triggerRestore()" id="restore-now-btn">Restore Backup</button>
-                    <button class="btn btn-danger" data-onclick="disconnectBackup()">Disconnect Backup</button>
+                    <button class="btn btn-danger" data-onclick="disconnectBackup()" id="disconnect-backup-btn">Disconnect Destination</button>
                 </div>
                 <p class="help-text" style="margin-top:-5px;">
                     Restore copies photos and settings from the backup without deleting local files.
@@ -172,7 +176,7 @@
                 <div class="setting-group">
                     <label>Backup Folder</label>
                     <input type="text" id="backup-path" value="PhotoFrameBackup" data-onchange="saveBackupSettings()">
-                    <p class="help-text">Files are backed up to this folder on the active destination.</p>
+                    <p class="help-text">Files are backed up to this folder on each connected destination.</p>
                 </div>
                 <div class="setting-group">
                     <label>Max history entries</label>

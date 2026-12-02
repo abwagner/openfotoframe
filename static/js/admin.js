@@ -89,6 +89,7 @@ document.getElementById('reset-modal').addEventListener('click', (e) => {
 
 // ===== Backup =====
 let pollTimer = null;
+const backupNames = {dropbox: 'Dropbox', opencloud: 'OpenCloud'};
 
 async function loadBackupStatus() {
     try {
@@ -108,11 +109,11 @@ function renderStatus(status) {
     const settings = document.getElementById('settings-panel');
     const historyPanel = document.getElementById('history-panel');
 
-    const provider = status.provider === 'opencloud' ? 'OpenCloud' : 'Dropbox';
+    const providers = status.providers;
     if (status.restore_in_progress) {
         dot.className = 'status-dot blue';
         text.textContent = 'Restore in progress...';
-        meta.textContent = `Copying files from ${provider}`;
+        meta.textContent = 'Copying files from the selected destination.';
         if (!pollTimer) pollTimer = setInterval(loadBackupStatus, 5000);
     } else if (status.in_progress) {
         dot.className = 'status-dot blue';
@@ -144,7 +145,18 @@ function renderStatus(status) {
     }
 
     setup.style.display    = 'block';
-    if (status.configured) text.textContent = `${provider} · ${text.textContent}`;
+    if (status.configured) {
+        const summaries = providers.map(provider => {
+            const state = status.destinations[provider];
+            const label = {success: 'successful', no_changes: 'no changes', error: 'failed'}[state.result];
+            return `${backupNames[provider]}: ${label || 'connected'}`;
+        });
+        meta.textContent = [meta.textContent, ...summaries].filter(Boolean).join(' · ');
+    }
+    const picker = document.getElementById('backup-destination');
+    const selected = picker.value;
+    picker.replaceChildren(...providers.map(provider => new Option(backupNames[provider], provider)));
+    if (providers.includes(selected)) picker.value = selected;
     controls.style.display = status.configured ? 'block' : 'none';
     settings.style.display = status.configured ? 'block' : 'none';
     historyPanel.style.display  = status.configured ? 'block' : 'none';
@@ -157,8 +169,10 @@ function renderStatus(status) {
     const backupBtn  = document.getElementById('backup-now-btn');
     const restoreBtn = document.getElementById('restore-now-btn');
     backupBtn.disabled  = busy;
-    backupBtn.textContent  = status.in_progress ? 'Backing up...' : 'Backup Now';
+    backupBtn.textContent  = status.in_progress ? 'Backing up...' : 'Back Up All Destinations';
     restoreBtn.disabled = busy;
+    picker.disabled = busy;
+    document.getElementById('disconnect-backup-btn').disabled = busy;
     restoreBtn.textContent = status.restore_in_progress ? 'Restoring...' : 'Restore Backup';
 }
 
@@ -188,9 +202,9 @@ function renderHistory(history) {
         const label    = entry.result === 'success' ? 'Success' : entry.result === 'no_changes' ? 'No changes' : 'Failed';
         const duration = entry.duration_seconds ? entry.duration_seconds + 's' : '—';
         const err      = entry.error ? `<br><span style="color:#888;font-size:0.8em;">${escHtml(entry.error.substring(0,100))}</span>` : '';
-        return `<tr class="${entry.result}"><td>${label}${err}</td><td>${new Date(entry.timestamp).toLocaleString()}</td><td>${duration}</td></tr>`;
+        return `<tr class="${entry.result}"><td>${backupNames[entry.provider] || "—"}</td><td>${label}${err}</td><td>${new Date(entry.timestamp).toLocaleString()}</td><td>${duration}</td></tr>`;
     }).join('');
-    body.innerHTML = `<table class="history-table"><thead><tr><th>Result</th><th>Time</th><th>Duration</th></tr></thead><tbody>${rows}</tbody></table>`;
+    body.innerHTML = `<table class="history-table"><thead><tr><th>Destination</th><th>Result</th><th>Time</th><th>Duration</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 function escHtml(text) {
@@ -232,16 +246,17 @@ async function triggerBackup() {
         const res = await fetch('/api/backup/run', { method: 'POST' });
         const data = await res.json();
         if (res.ok) { showMessage('Backup started', 'success'); pollTimer = setInterval(loadBackupStatus, 5000); loadBackupStatus(); }
-        else { showMessage(data.error || 'Failed to start backup', 'error'); btn.disabled = false; btn.textContent = 'Backup Now'; }
-    } catch (err) { showMessage('Failed: ' + err.message, 'error'); btn.disabled = false; btn.textContent = 'Backup Now'; }
+        else { showMessage(data.error || 'Failed to start backup', 'error'); btn.disabled = false; btn.textContent = 'Back Up All Destinations'; }
+    } catch (err) { showMessage('Failed: ' + err.message, 'error'); btn.disabled = false; btn.textContent = 'Back Up All Destinations'; }
 }
 
 async function triggerRestore() {
-    if (!confirm('Restore from the active backup destination? This copies photos and settings from your backup. Local files not in the backup are kept. Login credentials will not be changed.')) return;
+    const provider = document.getElementById('backup-destination').value;
+    if (!provider || !confirm(`Restore from ${backupNames[provider]}? This copies photos and settings. Files missing from the backup are kept.`)) return;
     const btn = document.getElementById('restore-now-btn');
     btn.disabled = true; btn.textContent = 'Starting...';
     try {
-        const res = await fetch('/api/backup/restore', { method: 'POST' });
+        const res = await fetch(`/api/backup/restore?provider=${encodeURIComponent(provider)}`, { method: 'POST' });
         const data = await res.json();
         if (res.ok) { showMessage('Restore started', 'success'); pollTimer = setInterval(loadBackupStatus, 5000); loadBackupStatus(); }
         else { showMessage(data.error || 'Failed to start restore', 'error'); btn.disabled = false; btn.textContent = 'Restore Backup'; }
@@ -249,10 +264,12 @@ async function triggerRestore() {
 }
 
 async function disconnectBackup() {
-    if (!confirm('Disconnect the active backup destination? Existing remote backups will be kept.')) return;
+    const provider = document.getElementById('backup-destination').value;
+    if (!provider || !confirm(`Disconnect ${backupNames[provider]}? Existing remote backups will be kept.`)) return;
     try {
-        const res = await fetch('/api/backup/configure', { method: 'DELETE' });
+        const res = await fetch(`/api/backup/configure?provider=${encodeURIComponent(provider)}`, { method: 'DELETE' });
         if (res.ok) { showMessage('Backup destination disconnected', 'success'); loadBackupStatus(); }
+        else showMessage((await res.json()).error || 'Failed to disconnect', 'error');
     } catch { showMessage('Failed to disconnect', 'error'); }
 }
 

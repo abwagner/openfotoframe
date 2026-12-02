@@ -93,6 +93,13 @@ RCLONE_CONFIG_DIR = DATA_FOLDER / 'rclone'
 RCLONE_CONFIG_FILE = RCLONE_CONFIG_DIR / 'rclone.conf'
 BACKUP_LOG_FILE = DATA_FOLDER / 'backup_log.json'
 BACKUP_LOCK_FILE = DATA_FOLDER / '.backup.lock'
+BACKUP_DATA_EXCLUDES = (
+    'rclone/**', '.backup.lock', '.secret_key', '.display_token',
+    '.display_session_generation', '.cec_agent_token', '.initial_admin_password',
+    '.mfa_key', 'users.json', 'security-events.jsonl', 'backup_log.json',
+)
+BACKUP_DATA_FILTERS = tuple(argument for pattern in BACKUP_DATA_EXCLUDES
+                            for argument in ('--exclude', pattern))
 SNAPSHOT_FOLDER = DATA_FOLDER / 'display_snapshots'
 
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
@@ -1304,14 +1311,13 @@ def run_backup():
         if not provider:
             return {'success': False, 'error': 'Backup not configured'}
         # Skip if nothing has changed since the last successful backup
-        _data_excludes = {'.backup.lock', '.secret_key', '.display_token', 'users.json'}
         last_backup_str = log.get('last_backup')
         if log.get('last_result') == 'success' and last_backup_str:
             try:
                 last_ts = datetime.fromisoformat(last_backup_str).timestamp()
                 if RCLONE_CONFIG_FILE.stat().st_mtime <= last_ts and \
                    not _files_changed_since(last_ts, UPLOAD_FOLDER) and \
-                   not _files_changed_since(last_ts, DATA_FOLDER, exclude_names=_data_excludes):
+                   not _files_changed_since(last_ts, DATA_FOLDER, exclude_names=BACKUP_DATA_EXCLUDES):
                     log['history'].append({
                         'timestamp': start_time.isoformat(),
                         'result': 'no_changes',
@@ -1329,17 +1335,10 @@ def run_backup():
         # OpenCloud retains remote extras. Older Dropbox installs keep their
         # existing sync behavior until their administrator switches providers.
         command = 'copy' if provider == 'opencloud' else 'sync'
-        data_excludes = [
-            '--exclude', 'rclone/**',
-            '--exclude', '.backup.lock',
-            '--exclude', '.secret_key',
-            '--exclude', '.display_token',
-            '--exclude', 'users.json',
-        ]
         results = []
         for folder, suffix, filters in (
             (UPLOAD_FOLDER, 'uploads', []),
-            (DATA_FOLDER, 'data', data_excludes),
+            (DATA_FOLDER, 'data', BACKUP_DATA_FILTERS),
         ):
             remote = f'{provider}:{remote_path}/{suffix}'
             paths = [str(folder), remote, '--config', config, *filters]
@@ -1456,12 +1455,7 @@ def run_restore():
         # Restore data (excluding rclone config, lock file, secret key, and users)
         result2 = subprocess.run(
             ['rclone', 'copy', f'{provider}:{remote_path}/data', str(DATA_FOLDER),
-             '--config', config,
-             '--exclude', 'rclone/**',
-             '--exclude', '.backup.lock',
-             '--exclude', '.secret_key',
-             '--exclude', '.display_token',
-             '--exclude', 'users.json'],
+             '--config', config, *BACKUP_DATA_FILTERS],
             capture_output=True, text=True, timeout=3600
         )
 

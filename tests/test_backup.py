@@ -171,6 +171,11 @@ class TestBackupConfigure:
                                        (6, 'copy', 'uploads'), (7, 'copy', 'data')]:
             assert commands[index][1] == direction
             assert f'opencloud:PhotoFrameBackup/{path}' in commands[index]
+            if path == 'data':
+                excluded = {value for flag, value in zip(commands[index], commands[index][1:])
+                            if flag == '--exclude'}
+                assert {'rclone/**', '.mfa_key', '.initial_admin_password',
+                        '.cec_agent_token', 'security-events.jsonl'} <= excluded
 
     def test_failed_opencloud_connection_preserves_dropbox(self, auth_client):
         config = photo_app.RCLONE_CONFIG_FILE

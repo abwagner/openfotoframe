@@ -1342,7 +1342,8 @@ def run_backup():
         ):
             remote = f'{provider}:{remote_path}/{suffix}'
             paths = [str(folder), remote, '--config', config, *filters]
-            result = subprocess.run(['rclone', command, *paths],
+            transfer_flags = ['--create-empty-src-dirs'] if provider == 'opencloud' else []
+            result = subprocess.run(['rclone', command, *paths, *transfer_flags],
                                     capture_output=True, text=True, timeout=3600)
             results.append(result)
             if provider == 'opencloud' and result.returncode == 0:

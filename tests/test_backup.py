@@ -176,6 +176,7 @@ class TestBackupConfigure:
                             if flag == '--exclude'}
                 assert {'rclone/**', '.mfa_key', '.initial_admin_password',
                         '.cec_agent_token', 'security-events.jsonl'} <= excluded
+        assert all('--create-empty-src-dirs' in commands[index] for index in (2, 4))
 
     def test_failed_opencloud_connection_preserves_dropbox(self, auth_client):
         config = photo_app.RCLONE_CONFIG_FILE
